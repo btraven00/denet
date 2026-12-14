@@ -1,6 +1,6 @@
-//! Pressure Stall Information (PSI) memory pressure source.
+//! Pressure Stall Information (PSI): memory and CPU pressure.
 //!
-//! Reads `/proc/pressure/memory` (system-wide) and `/proc/<pid>/pressure/memory`
+//! Reads `/proc/pressure/memory` and `/proc/pressure/cpu` (system-wide) and `/proc/<pid>/pressure/memory`
 //! (per-process; cgroup v2 + kernel >= 5.2). PSI exposes how much wall-clock time
 //! tasks spent waiting on memory — a direct "is the workload memory-pressured?"
 //! signal that doesn't need any capability beyond reading the file.
@@ -11,11 +11,15 @@
 //! full avg10=0.00 avg60=0.00 avg300=0.00 total=0
 //! ```
 //! `some` = at least one task stalled. `full` = every runnable task stalled.
+//! Kernels before 5.13 have no `full` line in the CPU file; it then reads 0,
+//! which is also what newer kernels report for system-wide CPU `full`.
 
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 const SYSTEM_PSI_PATH: &str = "/proc/pressure/memory";
+#[cfg(target_os = "linux")]
+const SYSTEM_PSI_CPU_PATH: &str = "/proc/pressure/cpu";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq)]
 pub struct PsiMem {
@@ -23,36 +27,53 @@ pub struct PsiMem {
     pub some_avg10: f32,
     /// Fraction of the last 10s window in which every runnable task was stalled.
     pub full_avg10: f32,
+    /// Cumulative `some` stall time in microseconds (`total=`). Unsmoothed:
+    /// last minus first sample is the stall time of the run.
+    #[serde(default)]
+    pub some_total_us: u64,
+    /// Cumulative `full` stall time in microseconds.
+    #[serde(default)]
+    pub full_total_us: u64,
 }
 
 #[cfg(target_os = "linux")]
 fn parse(content: &str) -> Option<PsiMem> {
-    let mut some_avg10 = None;
-    let mut full_avg10 = None;
+    let mut some = (None, 0);
+    let mut full = (None, 0);
     for line in content.lines() {
         let mut it = line.split_whitespace();
         let kind = it.next()?;
         let target = match kind {
-            "some" => &mut some_avg10,
-            "full" => &mut full_avg10,
+            "some" => &mut some,
+            "full" => &mut full,
             _ => continue,
         };
         for tok in it {
             if let Some(v) = tok.strip_prefix("avg10=") {
-                *target = v.parse::<f32>().ok();
-                break;
+                target.0 = v.parse::<f32>().ok();
+            } else if let Some(v) = tok.strip_prefix("total=") {
+                target.1 = v.parse::<u64>().unwrap_or(0);
             }
         }
     }
     Some(PsiMem {
-        some_avg10: some_avg10?,
-        full_avg10: full_avg10?,
+        some_avg10: some.0?,
+        full_avg10: full.0.unwrap_or(0.0), // no `full` line: CPU on kernels < 5.13
+        some_total_us: some.1,
+        full_total_us: full.1,
     })
 }
 
 #[cfg(target_os = "linux")]
 pub fn read_system() -> Option<PsiMem> {
     let content = std::fs::read_to_string(SYSTEM_PSI_PATH).ok()?;
+    parse(&content)
+}
+
+/// System-wide CPU pressure.
+#[cfg(target_os = "linux")]
+pub fn read_system_cpu() -> Option<PsiMem> {
+    let content = std::fs::read_to_string(SYSTEM_PSI_CPU_PATH).ok()?;
     parse(&content)
 }
 
@@ -68,6 +89,11 @@ pub fn read_system() -> Option<PsiMem> {
 }
 
 #[cfg(not(target_os = "linux"))]
+pub fn read_system_cpu() -> Option<PsiMem> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn read_process(_pid: usize) -> Option<PsiMem> {
     None
 }
@@ -76,6 +102,9 @@ pub fn read_process(_pid: usize) -> Option<PsiMem> {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PsiCapability {
     pub system: bool,
+    /// Whether `/proc/pressure/cpu` exists (per-sample `psi_cpu`).
+    #[serde(default)]
+    pub cpu: bool,
     pub per_process: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -95,6 +124,7 @@ pub fn detect(pid: usize) -> PsiCapability {
         };
         PsiCapability {
             system,
+            cpu: std::path::Path::new(SYSTEM_PSI_CPU_PATH).exists(),
             per_process,
             reason,
         }
@@ -104,6 +134,7 @@ pub fn detect(pid: usize) -> PsiCapability {
         let _ = pid;
         PsiCapability {
             system: false,
+            cpu: false,
             per_process: false,
             reason: Some("PSI is Linux-only".to_string()),
         }
@@ -123,6 +154,7 @@ mod tests {
             let p = parse(s).unwrap();
             assert!((p.some_avg10 - 1.23).abs() < 1e-4);
             assert!((p.full_avg10 - 0.10).abs() < 1e-4);
+            assert_eq!((p.some_total_us, p.full_total_us), (42, 7));
         }
         let _ = s;
     }
@@ -137,9 +169,18 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn parse_missing_full_line_returns_none() {
-        // `some` present but `full` missing — both are required.
-        let s = "some avg10=1.0 avg60=0.0 avg300=0.0 total=0\n";
+    fn parse_missing_full_line_reads_zero() {
+        // CPU pressure on kernels < 5.13 has only a `some` line.
+        let s = "some avg10=1.0 avg60=0.0 avg300=0.0 total=99\n";
+        let p = parse(s).unwrap();
+        assert_eq!(p.full_avg10, 0.0);
+        assert_eq!(p.some_total_us, 99);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parse_missing_some_line_returns_none() {
+        let s = "full avg10=1.0 avg60=0.0 avg300=0.0 total=0\n";
         assert!(parse(s).is_none());
     }
 
