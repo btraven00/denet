@@ -115,6 +115,44 @@ CPU Usage: 376.2%  // A process using ~3.8 cores fully
 - First measurement establishes a baseline and returns no CPU usage value
 - Process tree measurements automatically track and cleanup child processes
 
+## Foreign CPU Time (contention)
+
+On a shared machine, a job pinned to a set of CPUs can still lose time to
+other processes scheduled on those CPUs. Each aggregated sample carries
+`cpu_contention` (see `docs/data-format.md`), and the end-of-run summary
+reports `foreign_cpu_fraction`: CPU time used on the job's CPU set by
+processes outside the monitored tree, as a share of that set's capacity.
+
+Per tree sample:
+
+- **CPU set**: the affinity of the monitored process (`sched_getaffinity`),
+  read every sample, so `numactl`/`taskset` wrappers that pin and then `exec`
+  are picked up.
+- **Busy time** of those CPUs since the previous sample, from the per-CPU lines
+  of `/proc/stat`: total − idle − iowait (`guest` fields are already part of
+  `user`/`nice`).
+- **Tree CPU time** over the same interval: the sum over the tree's pids of
+  `utime + stime + cutime + cstime` from `/proc/<pid>/stat`. Being cumulative,
+  it credits a new child's first interval and the time of children reaped by
+  a tree member to the tree.
+- **Foreign** = busy − tree, clamped at 0 (the two readings are not atomic).
+
+Pinning is required. The summary sets `pinned: false` and leaves the fraction
+out if any sample's affinity covered every online CPU. Pin the job, not denet:
+`denet run -- taskset -c 0-7 cmd`. If denet itself runs inside the set, its
+own CPU time counts as foreign.
+
+Known limits. The value is an **upper bound**:
+
+- Interrupts, softirqs and other kernel work on those CPUs count as foreign,
+  and so does steal time on a VM.
+- A child that exits without being reaped by a tree member (e.g. reparented to
+  init) drops out of the tree sum; its CPU time then counts as foreign. A
+  high-water mark keeps that drop from producing a negative interval.
+- Only the main thread's affinity is read. Tree CPU time spent outside the set
+  (a child that widens its own affinity) is still subtracted.
+- The first tree sample only takes the baseline.
+
 ## CPU Energy (RAPL)
 
 When available, each sample carries a `rapl` field with CPU-package energy for
@@ -142,3 +180,18 @@ paths (per-core `intel-rapl:N:0` energy, or cpu-time weighting against
 alongside the eBPF ones, so a caps-configured binary gets energy for free.
 Without it, the capability manifest reports `available: false` with a reason
 and the field is simply omitted.
+
+### Per socket and DRAM
+
+`package_joules` sums every socket, so on a machine where only one socket is
+reserved for the job it includes the other tenants. `affinity_package_joules`
+sums only the package zones whose package holds a CPU of the monitored
+process's affinity set. The zone's package comes from its `name`
+(`package-N`); a CPU's from
+`/sys/devices/system/cpu/cpuN/topology/physical_package_id`. If either is
+unknown the field is left out rather than reporting a partial sum.
+
+Where the CPU exposes a `dram` sub-zone (`intel-rapl:N:M` with `name` `dram`;
+common on Xeon, absent on most client parts), `dram_joules` and
+`affinity_dram_joules` report memory energy the same way. The package counter
+does not include DRAM. The capability entry lists `packages` and `dram_zones`.

@@ -41,6 +41,8 @@ use std::time::{Duration, Instant};
 struct CpuTimes {
     user: u64,   // User mode CPU time in clock ticks
     system: u64, // System mode CPU time in clock ticks
+    /// Reaped children's user + system time in clock ticks.
+    children: u64,
     timestamp: Instant,
 }
 
@@ -185,8 +187,23 @@ impl CpuSampler {
         Ok(CpuTimes {
             user: stat.utime,
             system: stat.stime,
+            children: (stat.cutime + stat.cstime).max(0) as u64,
             timestamp: Instant::now(),
         })
+    }
+
+    /// Cumulative CPU ticks (own plus reaped children) of `pids`, from the
+    /// last reading `get_cpu_usage` took of each. Pids never read count as 0.
+    pub fn tree_ticks(&self, pids: &[usize]) -> u64 {
+        pids.iter()
+            .filter_map(|p| self.previous_times.get(p))
+            .map(|t| t.user + t.system + t.children)
+            .sum()
+    }
+
+    /// Clock ticks per second (`USER_HZ`), the unit of `/proc` CPU times.
+    pub fn ticks_per_sec(&self) -> u64 {
+        self.clock_ticks_per_sec
     }
 
     /// Clean up stale entries from the CPU sampler
@@ -485,6 +502,7 @@ mod tests {
         let times = CpuTimes {
             user: 100,
             system: 200,
+            children: 0,
             timestamp: Instant::now(),
         };
 
@@ -498,6 +516,7 @@ mod tests {
         let times = CpuTimes {
             user: 100,
             system: 200,
+            children: 0,
             timestamp: Instant::now(),
         };
 

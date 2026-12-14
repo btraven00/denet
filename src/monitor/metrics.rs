@@ -21,6 +21,8 @@ pub struct Capabilities {
     pub perf_hw: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rapl: Option<crate::rapl::RaplCapability>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cpu_contention: Option<crate::contention::ContentionCapability>,
 }
 
 /// Metadata about a monitored process
@@ -104,10 +106,19 @@ pub struct Metrics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub psi_mem: Option<crate::psi::PsiMem>,
 
+    /// System-wide CPU pressure (`/proc/pressure/cpu`), same shape as `psi_mem`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub psi_cpu: Option<crate::psi::PsiMem>,
+
     /// CPU package energy this interval (RAPL), plus the slice attributed to
     /// this process. Linux-only, requires readable powercap sysfs (usually root).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rapl: Option<crate::rapl::RaplEnergy>,
+
+    /// Foreign CPU time on the job's CPU set this interval. Measured per tree,
+    /// so only set on samples converted from an aggregate.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cpu_contention: Option<crate::contention::CpuContention>,
 
     /// Hardware perf-counter deltas since the previous sample. Linux-only,
     /// requires `perf_event_paranoid <= 2` or `CAP_PERFMON`. Consumer can
@@ -148,7 +159,9 @@ impl Metrics {
             cpu_core: None,
             gpu: None,
             psi_mem: None,
+            psi_cpu: None,
             rapl: None,
+            cpu_contention: None,
             perf: None,
         }
     }
@@ -261,10 +274,18 @@ pub struct AggregatedMetrics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub psi_mem: Option<crate::psi::PsiMem>,
 
+    /// System-wide CPU pressure (`/proc/pressure/cpu`), same shape as `psi_mem`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub psi_cpu: Option<crate::psi::PsiMem>,
+
     /// CPU package energy this interval (RAPL), per-tree like PSI. Taken from
     /// the first sample that reported it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rapl: Option<crate::rapl::RaplEnergy>,
+
+    /// CPU time other processes used on the job's CPU set this interval.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cpu_contention: Option<crate::contention::CpuContention>,
 
     /// Sum of per-process perf-counter deltas across the tree. Sums are
     /// meaningful for IPC/miss-rate ratios because we sum numerator and
@@ -345,7 +366,9 @@ impl AggregatedMetrics {
             ebpf: None, // eBPF metrics are added separately
             gpu: None,  // GPU metrics are added separately
             psi_mem: metrics.iter().find_map(|m| m.psi_mem),
+            psi_cpu: metrics.iter().find_map(|m| m.psi_cpu),
             rapl: metrics.iter().find_map(|m| m.rapl),
+            cpu_contention: metrics.iter().find_map(|m| m.cpu_contention),
             #[cfg(target_os = "linux")]
             perf: aggregate_perf(metrics),
             #[cfg(not(target_os = "linux"))]
@@ -403,7 +426,9 @@ impl Default for AggregatedMetrics {
             ebpf: None,
             gpu: None,
             psi_mem: None,
+            psi_cpu: None,
             rapl: None,
+            cpu_contention: None,
             perf: None,
         }
     }
@@ -561,6 +586,11 @@ pub struct Summary {
     /// was collected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_characterization: Option<MemoryCharacterization>,
+
+    /// Foreign CPU time on the job's CPU set over the run. Absent if it was
+    /// never measured.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cpu_contention: Option<crate::contention::ContentionSummary>,
 }
 
 /// Compute the memory-characterization roll-up from any iterable of samples
@@ -742,6 +772,9 @@ impl Summary {
             syscalls: None,
             gpu,
             memory_characterization: MemoryCharacterization::from_metrics(metrics),
+            cpu_contention: crate::contention::summarize(
+                metrics.iter().filter_map(|m| m.cpu_contention),
+            ),
         }
     }
 
@@ -844,6 +877,9 @@ impl Summary {
             syscalls,
             gpu,
             memory_characterization: MemoryCharacterization::from_aggregated(metrics),
+            cpu_contention: crate::contention::summarize(
+                metrics.iter().filter_map(|m| m.cpu_contention),
+            ),
         }
     }
 }
@@ -870,6 +906,7 @@ impl Default for Summary {
             syscalls: None,
             gpu: None,
             memory_characterization: None,
+            cpu_contention: None,
         }
     }
 }
@@ -965,6 +1002,7 @@ mod tests {
         m.psi_mem = Some(PsiMem {
             some_avg10: 0.9,
             full_avg10: 0.4,
+            ..Default::default()
         });
         let mc = MemoryCharacterization::from_metrics(&[m]).unwrap();
         assert_eq!(mc.verdict, "memory-bound");
@@ -981,6 +1019,7 @@ mod tests {
             m.psi_mem = Some(PsiMem {
                 some_avg10: 1.0,
                 full_avg10: 0.0,
+                ..Default::default()
             });
             m
         };
@@ -989,6 +1028,7 @@ mod tests {
             m.psi_mem = Some(PsiMem {
                 some_avg10: 0.0,
                 full_avg10: 0.0,
+                ..Default::default()
             });
             m
         };
@@ -1042,6 +1082,7 @@ mod tests {
             psi_mem: Some(PsiMem {
                 some_avg10: 0.8,
                 full_avg10: 0.3,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -1128,6 +1169,7 @@ mod tests {
         m.psi_mem = Some(PsiMem {
             some_avg10: 0.42,
             full_avg10: 0.10,
+            ..Default::default()
         });
         let agg = AggregatedMetrics::from_metrics(&[m]);
         let p = agg.psi_mem.expect("psi should propagate");
