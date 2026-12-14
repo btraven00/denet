@@ -285,7 +285,7 @@ fn select_cpus(affinity: &[u32], available: &[u32]) -> Vec<u32> {
 }
 
 #[cfg(target_os = "linux")]
-fn affinity_cpus(pid: i32) -> Option<Vec<u32>> {
+pub(crate) fn affinity_cpus(pid: i32) -> Option<Vec<u32>> {
     let mut set = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
     let rc =
         unsafe { libc::sched_getaffinity(pid, std::mem::size_of::<libc::cpu_set_t>(), &mut set) };
@@ -302,7 +302,7 @@ fn affinity_cpus(pid: i32) -> Option<Vec<u32>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn affinity_cpus(_pid: i32) -> Option<Vec<u32>> {
+pub(crate) fn affinity_cpus(_pid: i32) -> Option<Vec<u32>> {
     None
 }
 
