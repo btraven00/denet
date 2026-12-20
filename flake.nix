@@ -49,7 +49,8 @@
             ];
 
             # Add compile flags for BPF headers
-            NIX_CFLAGS_COMPILE = "-I${pkgs.linuxHeaders}/include -I${pkgs.libbpf}/include";
+            # commenting out for darwin (but also as these have been outcommented in build inputs above)
+            # NIX_CFLAGS_COMPILE = "-I${pkgs.linuxHeaders}/include -I${pkgs.libbpf}/include";
 
             # Set Cargo build target
             CARGO_BUILD_TARGET = pkgs.stdenv.hostPlatform.rust.rustcTargetSpec;
@@ -59,7 +60,7 @@
               homepage = "https://github.com/btraven00/denet";
               license = licenses.gpl3Plus;
               maintainers = [ ]; # Optional: add yourself
-              platforms = platforms.linux;
+              platforms = platforms.linux ++ platforms.darwin;
             };
           };
 
