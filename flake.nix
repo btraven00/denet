@@ -49,8 +49,7 @@
             ];
 
             # Add compile flags for BPF headers
-            # commenting out for darwin (but also as these have been outcommented in build inputs above)
-            # NIX_CFLAGS_COMPILE = "-I${pkgs.linuxHeaders}/include -I${pkgs.libbpf}/include";
+            NIX_CFLAGS_COMPILE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-I${pkgs.linuxHeaders}/include -I${pkgs.libbpf}/include";
 
             # Set Cargo build target
             CARGO_BUILD_TARGET = pkgs.stdenv.hostPlatform.rust.rustcTargetSpec;
