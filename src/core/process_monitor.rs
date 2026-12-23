@@ -818,7 +818,54 @@ impl ProcessMonitor {
         Duration::from_secs_f64(interval_secs)
     }
 
+    /// Sample the main process only. Foreign CPU time is still measured
+    /// against the whole tree: the process's own children are not foreign.
     pub fn sample_metrics(&mut self) -> Option<Metrics> {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut metrics = self.sample_own_metrics()?;
+        #[cfg(target_os = "linux")]
+        {
+            // The children are not sampled in this mode, so read their CPU
+            // times here; the tree path has them from its own sampling.
+            let child_pids = self.get_child_pids();
+            for &pid in &child_pids {
+                let _ = self.cpu_sampler.get_cpu_usage(pid);
+            }
+            let all_pids: Vec<usize> = std::iter::once(self.pid)
+                .chain(child_pids.iter().copied())
+                .collect();
+            self.cpu_sampler.cleanup_stale_entries(&all_pids);
+            metrics.cpu_contention = self.sample_contention(&child_pids);
+        }
+        Some(metrics)
+    }
+
+    /// Foreign CPU time on the job's CPU set since the previous call. Tree
+    /// ticks come from the CPU sampler's latest reading of every pid in the
+    /// tree, so each of them must have been read this tick.
+    #[cfg(target_os = "linux")]
+    fn sample_contention(
+        &mut self,
+        child_pids: &[usize],
+    ) -> Option<crate::contention::CpuContention> {
+        let cpus = crate::monitor::env::affinity_cpus(self.pid as i32)?;
+        let pids: Vec<usize> = std::iter::once(self.pid)
+            .chain(child_pids.iter().copied())
+            .collect();
+        let ticks = self.cpu_sampler.tree_ticks(&pids);
+        // The monitor's own CPU time is not foreign either, but it can only be
+        // placed on the set when its whole affinity is inside it. Skipped when
+        // the tree includes the monitor (a Python process monitoring itself):
+        // its time is in `ticks` already.
+        let own = (!pids.contains(&(std::process::id() as usize))
+            && crate::monitor::env::affinity_cpus(0)
+                .is_some_and(|own| own.iter().all(|c| cpus.contains(c))))
+        .then(crate::contention::own_ticks);
+        self.contention.sample(&cpus, ticks, own)
+    }
+
+    /// The main process's own metrics, without anything measured per tree.
+    fn sample_own_metrics(&mut self) -> Option<Metrics> {
         self.release_hold();
         let now = Instant::now();
         self.last_refresh_time = now;
@@ -1033,7 +1080,7 @@ impl ProcessMonitor {
             psi_mem,
             psi_cpu: crate::psi::read_system_cpu(),
             rapl,
-            cpu_contention: None, // per-tree, set on the aggregate
+            cpu_contention: None, // per-tree, set by the caller
             perf,
         })
     }
@@ -1282,7 +1329,7 @@ impl ProcessMonitor {
             .as_millis() as u64;
 
         // Get parent metrics
-        let parent_metrics = self.sample_metrics();
+        let parent_metrics = self.sample_own_metrics();
 
         // Get child PIDs and their metrics
         let child_pids = self.get_child_pids();
@@ -1533,23 +1580,11 @@ impl ProcessMonitor {
                 }
             }
 
-            // Foreign CPU time on the job's CPU set. Tree ticks come from the
-            // readings the CPU sampler just took of every pid in the tree.
+            // Foreign CPU time on the job's CPU set, from the readings the CPU
+            // sampler just took of every pid in the tree.
             #[cfg(target_os = "linux")]
-            if let Some(cpus) = crate::monitor::env::affinity_cpus(self.pid as i32) {
-                let pids: Vec<usize> = std::iter::once(self.pid)
-                    .chain(child_pids.iter().copied())
-                    .collect();
-                let ticks = self.cpu_sampler.tree_ticks(&pids);
-                // The monitor's own CPU time is not foreign either, but it can
-                // only be placed on the set when its whole affinity is inside
-                // it. Skipped when the tree includes the monitor (a Python
-                // process monitoring itself): its time is in `ticks` already.
-                let own = (!pids.contains(&(std::process::id() as usize))
-                    && crate::monitor::env::affinity_cpus(0)
-                        .is_some_and(|own| own.iter().all(|c| cpus.contains(c))))
-                .then(crate::contention::own_ticks);
-                agg.cpu_contention = self.contention.sample(&cpus, ticks, own);
+            {
+                agg.cpu_contention = self.sample_contention(&child_pids);
             }
 
             // The parent attributed RAPL by its own CPU only; a wrapper parent
@@ -3559,6 +3594,35 @@ mod rapl_tree_tests {
             return;
         }
         panic!("busy child never showed up in tree CPU");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod contention_tests {
+    use super::*;
+
+    /// `sample_metrics` (the `--exclude-children` path) reports contention,
+    /// and counts a busy child's CPU time as the tree's, not as foreign.
+    #[test]
+    fn single_process_sampling_reports_contention() {
+        let ms = Duration::from_millis(100);
+        let cmd = ["sh", "-c", "timeout 3 sh -c 'while :; do :; done'"];
+        let mut m =
+            ProcessMonitor::new(cmd.iter().map(|s| s.to_string()).collect(), ms, ms).unwrap();
+        assert!(m.sample_metrics().unwrap().cpu_contention.is_none()); // baseline
+        for _ in 0..30 {
+            std::thread::sleep(ms);
+            let Some(metrics) = m.sample_metrics() else {
+                continue;
+            };
+            let children = m.get_child_pids();
+            if m.cpu_sampler.tree_ticks(&children) == 0 {
+                continue; // child not busy yet
+            }
+            assert!(metrics.cpu_contention.is_some());
+            return;
+        }
+        panic!("busy child never showed up in the tree's CPU ticks");
     }
 }
 

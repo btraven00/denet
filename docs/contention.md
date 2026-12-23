@@ -16,9 +16,8 @@ monitored job spent on the job's CPUs, as a share of what those CPUs could
 deliver. That gives a benchmark a rule it can apply mechanically: run, read
 one number, and repeat the run if the number is over your threshold.
 
-It needs no privileges and no setup, and it is collected on every run, except
-with `--exclude-children`: the measurement is made on the whole process tree.
-Linux only.
+It needs no privileges and no setup, and it is collected on every run. Linux
+only.
 
 ## Quick start
 
@@ -119,7 +118,12 @@ jq -c 'select(.kind == "tree") | .aggregated.cpu_contention // empty' run.jsonl
 {"foreign_cpu_secs":0.02,"capacity_cpu_secs":0.24,"pinned":true}
 ```
 
-The first tree sample has no `cpu_contention`: it only takes the baseline.
+The first sample has no `cpu_contention`: it only takes the baseline.
+
+With `--exclude-children` the lines are `sample` records and the field is at
+the top level (`select(.kind == "sample") | .cpu_contention`). The other
+metrics then cover the main process only, but contention is still measured
+against the whole process tree: the job's own children are never foreign.
 
 ## How the job gets its CPU set
 
