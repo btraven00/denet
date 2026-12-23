@@ -119,6 +119,7 @@ Full documentation: <https://btraven00.github.io/denet/>
 | HTML/PNG/SVG reports (`denet-report`) | [docs/python-api.md#reports](docs/python-api.md#reports) |
 | GPU monitoring | [GPU guide](https://btraven00.github.io/denet/guides/gpu/) |
 | eBPF profiling (off-CPU, syscall tracking) | [eBPF guide](https://btraven00.github.io/denet/guides/ebpf/) |
+| CPU contention on shared machines (foreign CPU time) | [CPU contention guide](https://btraven00.github.io/denet/guides/contention/) |
 | Off-CPU flamegraphs (`denet stacks`, inferno) | [Flamegraphs guide](https://btraven00.github.io/denet/advanced/flamegraphs/) |
 | Disk I/O metrics and how to interpret them | [docs/disk-io.md](docs/disk-io.md) |
 | Output data format | [docs/data-format.md](docs/data-format.md) |

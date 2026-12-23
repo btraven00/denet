@@ -122,6 +122,8 @@ other processes scheduled on those CPUs. Each aggregated sample carries
 `cpu_contention` (see `docs/data-format.md`), and the end-of-run summary
 reports `foreign_cpu_fraction`: CPU time used on the job's CPU set by
 processes outside the monitored tree, as a share of that set's capacity.
+This section is the reference for how it is computed; `docs/contention.md` is
+the guide to using it.
 
 Per tree sample:
 
