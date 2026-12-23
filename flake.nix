@@ -22,10 +22,12 @@
             version = "0.11.3"; # x-release-please-version
             src = ./.;
 
-            # Disable `default` features
-            cargoBuildNoDefaultFeatures = true;
-            # cargoBuildFeatures = [ "ebpf" ];
-            cargoExtraArgs = "--no-default-features"; # --features ebpf";
+            # naersk takes cargo flags through cargoBuildOptions (it ignores
+            # cargoExtraArgs). macOS gets `gpu`: the Apple backend only links
+            # system frameworks. Left off on Linux, where NVML would need the
+            # driver's library path. For eBPF add "--features" "ebpf".
+            cargoBuildOptions = opts: opts ++ [ "--no-default-features" ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "--features" "gpu" ];
 
             # Set CARGO_FEATURE_EBPF to ensure build.rs detects the feature
             # CARGO_FEATURE_EBPF = "1";
