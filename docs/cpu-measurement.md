@@ -135,12 +135,19 @@ Per tree sample:
   `utime + stime + cutime + cstime` from `/proc/<pid>/stat`. Being cumulative,
   it credits a new child's first interval and the time of children reaped by
   a tree member to the tree.
-- **Foreign** = busy − tree, clamped at 0 (the two readings are not atomic).
+- **Foreign** = busy − tree, where a negative interval is carried into the next.
 
 Pinning is required. The summary sets `pinned: false` and leaves the fraction
-out if any sample's affinity covered every online CPU. Pin the job, not denet:
-`denet run -- taskset -c 0-7 cmd`. If denet itself runs inside the set, its
-own CPU time counts as foreign.
+out if any sample's affinity covered every online CPU. If denet runs
+inside the set (a cgroup cpuset or batch allocation it shares with the job),
+its own CPU time is subtracted as well. That needs denet's whole affinity to be
+inside the set; with a partial overlap its time counts as foreign, so then pin
+the job rather than denet: `denet run -- taskset -c 0-7 cmd`.
+
+An interval can come out negative, because the two readings are not atomic and
+`/proc/stat` counts whole ticks. The deficit is carried into the next interval
+(up to one interval's capacity), so the per-sample values sum to busy − tree
+over the run and the fraction does not depend on the sampling interval.
 
 Known limits. The value is an **upper bound**:
 

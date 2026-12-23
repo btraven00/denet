@@ -1541,7 +1541,15 @@ impl ProcessMonitor {
                     .chain(child_pids.iter().copied())
                     .collect();
                 let ticks = self.cpu_sampler.tree_ticks(&pids);
-                agg.cpu_contention = self.contention.sample(&cpus, ticks);
+                // The monitor's own CPU time is not foreign either, but it can
+                // only be placed on the set when its whole affinity is inside
+                // it. Skipped when the tree includes the monitor (a Python
+                // process monitoring itself): its time is in `ticks` already.
+                let own = (!pids.contains(&(std::process::id() as usize))
+                    && crate::monitor::env::affinity_cpus(0)
+                        .is_some_and(|own| own.iter().all(|c| cpus.contains(c))))
+                .then(crate::contention::own_ticks);
+                agg.cpu_contention = self.contention.sample(&cpus, ticks, own);
             }
 
             // The parent attributed RAPL by its own CPU only; a wrapper parent
