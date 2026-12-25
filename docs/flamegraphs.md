@@ -6,7 +6,8 @@ folded-stack format that flamegraph tools read. denet does not draw the graph
 itself; this page shows how to do it with
 [inferno](https://github.com/jonhoo/inferno).
 
-The data is the off-CPU profile described in [offcpu.md](offcpu.md): kernel
+The data is the off-CPU profile described in the
+[eBPF guide](https://btraven00.github.io/denet/guides/ebpf/#off-cpu-waits-and-kernel-stacks): kernel
 stacks only. It shows *what kind of wait* a process was in (`pipe_write`,
 `futex_wait`, `do_nanosleep`), not which line of your program caused it, and
 it says nothing about time spent running on the CPU.

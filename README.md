@@ -96,6 +96,9 @@ denet --json --out metrics.jsonl run python train.py
 # Turn a saved run into a report (timelines, regime detection, eBPF syscalls).
 # Needs `pip install 'denet[report]'`, or uv, which fetches it on first use
 denet report metrics.jsonl -o report.html
+
+# Export the off-CPU waits of a run recorded with --enable-ebpf, for flamegraph tools
+denet stacks metrics.jsonl > run.folded
 ```
 
 CPU usage follows the `top` convention: 100% = one fully utilized core, so a 4-core workload shows 400%.
@@ -116,7 +119,7 @@ Full documentation: <https://btraven00.github.io/denet/>
 | HTML/PNG/SVG reports (`denet-report`) | [docs/python-api.md#reports](docs/python-api.md#reports) |
 | GPU monitoring | [GPU guide](https://btraven00.github.io/denet/guides/gpu/) |
 | eBPF profiling (off-CPU, syscall tracking) | [eBPF guide](https://btraven00.github.io/denet/guides/ebpf/) |
-| Off-CPU flamegraphs (`denet stacks`, inferno) | [docs/flamegraphs.md](docs/flamegraphs.md) |
+| Off-CPU flamegraphs (`denet stacks`, inferno) | [Flamegraphs guide](https://btraven00.github.io/denet/advanced/flamegraphs/) |
 | Disk I/O metrics and how to interpret them | [docs/disk-io.md](docs/disk-io.md) |
 | Output data format | [docs/data-format.md](docs/data-format.md) |
 | Development setup | [docs/dev.md](docs/dev.md) |

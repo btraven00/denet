@@ -102,3 +102,4 @@ denet -i 50 -m 500 run python train.py
 
 - [GPU monitoring](guides/gpu.md)
 - [eBPF profiling](guides/ebpf.md)
+- [Off-CPU flamegraphs](advanced/flamegraphs.md) with `denet stacks`
