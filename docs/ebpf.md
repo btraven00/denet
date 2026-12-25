@@ -360,6 +360,9 @@ is counted from its first wait, before denet's next sample sees it.
 - Stacks are truncated to the 32 innermost kernel frames, which reach from
   `schedule()` to the system call entry.
 
+To see the waits of a saved run as a flamegraph, export them with
+`denet stacks`: see [Off-CPU flamegraphs](https://btraven00.github.io/denet/advanced/flamegraphs/).
+
 ## Implementation Details
 
 The eBPF implementation works by:

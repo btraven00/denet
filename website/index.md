@@ -27,6 +27,7 @@ denet run python train.py
 
 - [GPU monitoring](guides/gpu.md): NVIDIA, and Apple Silicon (experimental)
 - [eBPF profiling](guides/ebpf.md): syscalls, network bytes and off-CPU waits
+- [Off-CPU flamegraphs](advanced/flamegraphs.md): where a run waited, with `denet stacks`
 
 The rest of the documentation (Python API, data format, disk I/O,
 development) is in the

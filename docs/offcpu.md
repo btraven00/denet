@@ -25,6 +25,9 @@ User-space stacks are not captured: a wait is attributed to a process and to
 the kernel path it blocked in (`pipe_write`, `do_nanosleep`, ...), not to a
 function of the program.
 
+`denet stacks` exports the waits of a saved run for flamegraph tools: see
+[flamegraphs.md](flamegraphs.md).
+
 ## Data flow
 
 ```
