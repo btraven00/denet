@@ -17,6 +17,7 @@ nav = [
   { "Guides" = [
     { "GPU monitoring" = "guides/gpu.md" },
     { "eBPF profiling" = "guides/ebpf.md" },
+    { "CPU contention" = "guides/contention.md" },
     { "Portability" = "guides/portability.md" },
   ] },
   { "Advanced topics" = [

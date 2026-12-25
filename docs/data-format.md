@@ -78,9 +78,10 @@ Tells consumers which optional per-sample fields to expect. Each entry is `{avai
 
 | Source | Per-sample field | Notes |
 |---|---|---|
-| `psi` | `psi_mem` | `/proc/pressure/memory` (system or per-process). Always Linux-only. |
+| `psi` | `psi_mem`, `psi_cpu` | `/proc/pressure/memory` (system or per-process) and `/proc/pressure/cpu` (system-wide; `cpu` says whether it exists). Always Linux-only. |
 | `perf_hw` | `perf` | `perf_event_open` hardware counters. Requires `perf_event_paranoid <= 2` or `CAP_PERFMON`. The `events` array lists which counters opened — `cycles` and `instructions` are required, the rest degrade gracefully if the CPU doesn't expose them. |
-| `rapl` | `rapl` | Intel/AMD RAPL CPU-package energy via `/sys/class/powercap/intel-rapl:*/energy_uj`. `energy_uj` is root-owned `0400` on current kernels (CVE-2020-8694), so needs **root** or **`CAP_DAC_READ_SEARCH`** — `scripts/setup_ebpf_caps.sh` already grants it. The `zones` field counts package sockets being read. |
+| `rapl` | `rapl` | Intel/AMD RAPL CPU-package energy via `/sys/class/powercap/intel-rapl:*/energy_uj`. `energy_uj` is root-owned `0400` on current kernels (CVE-2020-8694), so needs **root** or **`CAP_DAC_READ_SEARCH`** — `scripts/setup_ebpf_caps.sh` already grants it. The `zones` field counts package sockets being read, `packages` lists their package ids (from each zone's `name`, `package-N`), and `dram_zones` counts readable DRAM sub-zones (absent when 0). |
+| `cpu_contention` | `cpu_contention` (aggregate only) | Per-CPU lines of `/proc/stat`. No privileges needed. Linux-only. |
 
 ## Child Record Fields
 
@@ -142,9 +143,10 @@ Both Individual and Aggregated metrics may include these when the corresponding 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `psi_mem` | object? | `{some_avg10, full_avg10}` — fraction of the last 10s window in which at least one task / every task stalled on memory. |
+| `psi_mem` | object? | `{some_avg10, full_avg10, some_total_us, full_total_us}`. `*_avg10`: fraction of the last 10s window in which at least one task / every task stalled on memory (a moving average). `*_total_us`: cumulative stall time in microseconds since boot; last minus first sample is the stall time of the run, with no smoothing. Files written before 0.12 have no `*_total_us`. |
+| `psi_cpu` | object? | Same shape as `psi_mem`, from `/proc/pressure/cpu`, always system-wide. `full_*` is 0 on kernels before 5.13 (no `full` line) and for system-wide CPU on later kernels. It cannot tell the job's own oversubscription from another tenant's load: context, not a contention measure (see `cpu_contention`). |
 | `perf` | object? | `{cycles, instructions, cache_refs, cache_misses, stalled_backend}` — counter **deltas since the previous sample**. IPC = `instructions/cycles`. LLC miss rate = `cache_misses/cache_refs`. |
-| `rapl` | object? | `{package_joules, process_joules}` — CPU-package energy **over the sample interval** (joules). `package_joules` is the whole socket (all cores/processes); `process_joules` is the slice attributed to this process by CPU-capacity share `(cpu_usage/100)/ncpus`. A first-order model — see `docs/cpu-measurement.md`. |
+| `rapl` | object? | `{package_joules, process_joules}` — CPU-package energy **over the sample interval** (joules). `package_joules` is the whole socket (all cores/processes); `process_joules` is the slice attributed to this process by CPU-capacity share `(cpu_usage/100)/ncpus`. A first-order model — see `docs/cpu-measurement.md`. Optional, in joules over the same interval: `affinity_package_joules` — only the packages (sockets) that hold CPUs of the monitored process's affinity set, so a job on a reserved socket excludes the other sockets; absent if a CPU's or zone's package is unknown. `dram_joules` / `affinity_dram_joules` — memory energy from the `dram` sub-zones, all packages / the affinity packages; absent where the CPU has no `dram` zone. The package counter does not include DRAM. |
 
 ### Aggregated Metrics
 Includes all fields from Individual Process Metrics plus:
@@ -154,6 +156,7 @@ Includes all fields from Individual Process Metrics plus:
 | `tcp_rx_bytes`, `tcp_tx_bytes` | number? | TCP bytes received / sent (acknowledged) by the tree's own sockets since monitoring started, from `tcp_info` via `NETLINK_SOCK_DIAG`; no privileges needed. Linux, and only when the tree shares denet's network namespace. TCP only (UDP and unix sockets have no per-socket byte counters); bytes after a socket's last sample before it closes are missed. Network filesystems (NFS, Lustre, GPFS) are kernel traffic and appear in neither these nor `sys_net_*`. |
 | `ebpf` | object? | eBPF profiling counters (only when the `ebpf` feature is enabled and `--enable-ebpf` is passed). |
 | `gpu` | object? | GPU metrics aggregated across all monitored processes (only with the `gpu` feature). |
+| `cpu_contention` | object? | `{foreign_cpu_secs, capacity_cpu_secs, pinned}` over the sample interval. `foreign_cpu_secs`: busy time of the CPUs in the monitored process's affinity set (`/proc/stat`, busy = total − idle − iowait) minus the CPU time of the monitored tree. `capacity_cpu_secs`: CPUs in the set × wall time. `pinned`: the affinity set was a strict subset of the online CPUs; without pinning the subtraction is not meaningful. An upper bound; see `docs/cpu-measurement.md`. Absent on the first sample (baseline). With `--exclude-children` it is on the `sample` record, still measured against the whole tree. Linux only. |
 
 ## I/O Accounting
 
@@ -221,9 +224,17 @@ When a monitoring session completes, statistics are calculated and can be shown 
     "backend_stall_ratio": 0.61,
     "psi_some_fraction": 0.0,
     "verdict": "memory-bound"
+  },
+  "cpu_contention": {
+    "foreign_cpu_secs": 0.05,
+    "capacity_cpu_secs": 21.0,
+    "pinned": true,
+    "foreign_cpu_fraction": 0.0024
   }
 }
 ```
+
+`cpu_contention` sums the per-sample values over the run. `foreign_cpu_fraction` = `foreign_cpu_secs / capacity_cpu_secs`, the share of the job's CPU set used by processes outside the monitored tree. It is present only when every sample was `pinned`; otherwise `pinned` is `false` and the fraction is left out, because the number would look valid without meaning anything. The CLI summary prints it as "Foreign CPU time".
 
 `memory_characterization` is also exposed via `denet::MemoryCharacterization::from_metrics(&[Metrics])` and `from_aggregated(&[AggregatedMetrics])`, so downstream code can compute the same roll-up over arbitrary windows (e.g. per pipeline stage), not just end-of-run. The `verdict` is a coarse classification: `memory-bound`, `cpu-bound`, `mixed`, or `insufficient-data`.
 

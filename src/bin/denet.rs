@@ -932,7 +932,9 @@ fn convert_aggregated_to_metrics(agg: &AggregatedMetrics) -> Metrics {
         cpu_core: None,
         gpu: agg.gpu.clone(),
         psi_mem: agg.psi_mem,
+        psi_cpu: agg.psi_cpu,
         rapl: agg.rapl,
+        cpu_contention: agg.cpu_contention,
         #[cfg_attr(target_os = "linux", allow(clippy::clone_on_copy))]
         perf: agg.perf.clone(),
     }
@@ -997,6 +999,14 @@ fn summary_rows(summary: &Summary) -> Vec<(&'static str, String)> {
         if let Some(psi) = mc.psi_some_fraction {
             rows.push(("PSI mem-stall samples", format!("{:.1}%", psi * 100.0)));
         }
+    }
+
+    if let Some(c) = summary.cpu_contention {
+        let v = match c.foreign_cpu_fraction {
+            Some(f) => format!("{:.2}% of the job's CPUs", f * 100.0),
+            None => "n/a (job not pinned)".to_string(),
+        };
+        rows.push(("Foreign CPU time", v));
     }
 
     #[cfg(feature = "gpu")]

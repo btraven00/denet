@@ -143,6 +143,7 @@ fn init_mem_sources(pid: usize) -> (Option<crate::perf::PerfGroup>, Capabilities
             psi,
             perf_hw: Some(perf_cap),
             rapl: Some(crate::rapl::detect()),
+            cpu_contention: Some(crate::contention::detect()),
         },
     )
 }
@@ -156,6 +157,7 @@ fn init_mem_sources(pid: usize) -> ((), Capabilities) {
             psi,
             perf_hw: None,
             rapl: Some(crate::rapl::detect()),
+            cpu_contention: Some(crate::contention::detect()),
         },
     )
 }
@@ -301,6 +303,9 @@ pub struct ProcessMonitor {
     /// Cumulative CPU-package energy reader (RAPL); `None` if powercap sysfs is
     /// absent or unreadable (usually not root). Holds prev counter per zone.
     rapl_sampler: Option<crate::rapl::RaplSampler>,
+    /// Foreign CPU time on the job's CPU set, sampled once per tree tick.
+    #[cfg(target_os = "linux")]
+    contention: crate::contention::ContentionSampler,
     /// Whether per-process PSI is readable for `pid`. System-wide PSI is
     /// always tried as a fallback.
     psi_per_process: bool,
@@ -473,6 +478,10 @@ impl ProcessMonitor {
             #[cfg(target_os = "linux")]
             perf_group,
             rapl_sampler: crate::rapl::RaplSampler::new(),
+            #[cfg(target_os = "linux")]
+            contention: crate::contention::ContentionSampler::new(
+                crate::cpu_sampler::CpuSampler::new().ticks_per_sec(),
+            ),
             psi_per_process,
             capabilities,
             #[cfg(target_os = "linux")]
@@ -603,6 +612,10 @@ impl ProcessMonitor {
             #[cfg(target_os = "linux")]
             perf_group,
             rapl_sampler: crate::rapl::RaplSampler::new(),
+            #[cfg(target_os = "linux")]
+            contention: crate::contention::ContentionSampler::new(
+                crate::cpu_sampler::CpuSampler::new().ticks_per_sec(),
+            ),
             psi_per_process,
             capabilities,
             #[cfg(target_os = "linux")]
@@ -805,7 +818,54 @@ impl ProcessMonitor {
         Duration::from_secs_f64(interval_secs)
     }
 
+    /// Sample the main process only. Foreign CPU time is still measured
+    /// against the whole tree: the process's own children are not foreign.
     pub fn sample_metrics(&mut self) -> Option<Metrics> {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut metrics = self.sample_own_metrics()?;
+        #[cfg(target_os = "linux")]
+        {
+            // The children are not sampled in this mode, so read their CPU
+            // times here; the tree path has them from its own sampling.
+            let child_pids = self.get_child_pids();
+            for &pid in &child_pids {
+                let _ = self.cpu_sampler.get_cpu_usage(pid);
+            }
+            let all_pids: Vec<usize> = std::iter::once(self.pid)
+                .chain(child_pids.iter().copied())
+                .collect();
+            self.cpu_sampler.cleanup_stale_entries(&all_pids);
+            metrics.cpu_contention = self.sample_contention(&child_pids);
+        }
+        Some(metrics)
+    }
+
+    /// Foreign CPU time on the job's CPU set since the previous call. Tree
+    /// ticks come from the CPU sampler's latest reading of every pid in the
+    /// tree, so each of them must have been read this tick.
+    #[cfg(target_os = "linux")]
+    fn sample_contention(
+        &mut self,
+        child_pids: &[usize],
+    ) -> Option<crate::contention::CpuContention> {
+        let cpus = crate::monitor::env::affinity_cpus(self.pid as i32)?;
+        let pids: Vec<usize> = std::iter::once(self.pid)
+            .chain(child_pids.iter().copied())
+            .collect();
+        let ticks = self.cpu_sampler.tree_ticks(&pids);
+        // The monitor's own CPU time is not foreign either, but it can only be
+        // placed on the set when its whole affinity is inside it. Skipped when
+        // the tree includes the monitor (a Python process monitoring itself):
+        // its time is in `ticks` already.
+        let own = (!pids.contains(&(std::process::id() as usize))
+            && crate::monitor::env::affinity_cpus(0)
+                .is_some_and(|own| own.iter().all(|c| cpus.contains(c))))
+        .then(crate::contention::own_ticks);
+        self.contention.sample(&cpus, ticks, own)
+    }
+
+    /// The main process's own metrics, without anything measured per tree.
+    fn sample_own_metrics(&mut self) -> Option<Metrics> {
         self.release_hold();
         let now = Instant::now();
         self.last_refresh_time = now;
@@ -992,10 +1052,10 @@ impl ProcessMonitor {
         let perf = None;
 
         // CPU package energy (RAPL) + slice attributed by CPU share.
-        let rapl = self
-            .rapl_sampler
-            .as_mut()
-            .and_then(|s| s.sample_delta(cpu_usage));
+        let rapl = self.rapl_sampler.as_mut().and_then(|s| {
+            let cpus = crate::monitor::env::affinity_cpus(self.pid as i32);
+            s.sample_delta(cpu_usage, cpus.as_deref())
+        });
 
         if io_readable.is_some() {
             self.last_sample_ms = Some(ts_ms);
@@ -1018,7 +1078,9 @@ impl ProcessMonitor {
             cpu_core: Self::get_process_cpu_core(self.pid),
             gpu: gpu_metrics,
             psi_mem,
+            psi_cpu: crate::psi::read_system_cpu(),
             rapl,
+            cpu_contention: None, // per-tree, set by the caller
             perf,
         })
     }
@@ -1267,7 +1329,7 @@ impl ProcessMonitor {
             .as_millis() as u64;
 
         // Get parent metrics
-        let parent_metrics = self.sample_metrics();
+        let parent_metrics = self.sample_own_metrics();
 
         // Get child PIDs and their metrics
         let child_pids = self.get_child_pids();
@@ -1422,8 +1484,10 @@ impl ProcessMonitor {
                     cpu_core: Self::get_process_cpu_core(*child_pid),
                     gpu: None,     // Child processes don't get individual GPU metrics
                     psi_mem: None, // PSI is per-tree, captured on the parent
-                    rapl: None,    // RAPL is per-tree, attributed on the aggregate
-                    perf: None,    // Per-child perf groups not opened (parent uses inherit=1)
+                    psi_cpu: None,
+                    rapl: None, // RAPL is per-tree, attributed on the aggregate
+                    cpu_contention: None,
+                    perf: None, // Per-child perf groups not opened (parent uses inherit=1)
                 };
 
                 child_metrics.push(ChildProcessMetrics {
@@ -1470,7 +1534,9 @@ impl ProcessMonitor {
                 ebpf: None, // Will be populated below if eBPF is enabled
                 gpu: None,  // Will be populated below if GPU is enabled
                 psi_mem: parent.psi_mem,
+                psi_cpu: parent.psi_cpu,
                 rapl: parent.rapl,
+                cpu_contention: None, // set below, once the children are sampled
                 // On Linux `perf` is `Option<PerfCounters>` (Copy); on non-Linux
                 // it's `Option<serde_json::Value>` (not Copy). `.clone()` is the
                 // portable choice; clippy's lint fires only on the Linux build.
@@ -1514,11 +1580,18 @@ impl ProcessMonitor {
                 }
             }
 
+            // Foreign CPU time on the job's CPU set, from the readings the CPU
+            // sampler just took of every pid in the tree.
+            #[cfg(target_os = "linux")]
+            {
+                agg.cpu_contention = self.sample_contention(&child_pids);
+            }
+
             // The parent attributed RAPL by its own CPU only; a wrapper parent
             // (shell, launcher) idles while children work, so re-attribute the
             // same package total (no second counter read) by the tree's CPU.
             if let (Some(e), Some(s)) = (agg.rapl.as_mut(), self.rapl_sampler.as_ref()) {
-                *e = s.attribute(e.package_joules, agg.cpu_usage);
+                e.process_joules = s.attribute(e.package_joules, agg.cpu_usage).process_joules;
             }
 
             // Collect eBPF metrics if enabled
@@ -3514,13 +3587,42 @@ mod rapl_tree_tests {
             }
             let e = agg.rapl.expect("rapl on aggregate");
             assert_eq!(
-                e,
-                crate::rapl::attribute(e.package_joules, agg.cpu_usage, 1)
+                e.process_joules,
+                crate::rapl::attribute(e.package_joules, agg.cpu_usage, 1).process_joules
             );
             assert!(e.process_joules > parent.rapl.unwrap().process_joules);
             return;
         }
         panic!("busy child never showed up in tree CPU");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod contention_tests {
+    use super::*;
+
+    /// `sample_metrics` (the `--exclude-children` path) reports contention,
+    /// and counts a busy child's CPU time as the tree's, not as foreign.
+    #[test]
+    fn single_process_sampling_reports_contention() {
+        let ms = Duration::from_millis(100);
+        let cmd = ["sh", "-c", "timeout 3 sh -c 'while :; do :; done'"];
+        let mut m =
+            ProcessMonitor::new(cmd.iter().map(|s| s.to_string()).collect(), ms, ms).unwrap();
+        assert!(m.sample_metrics().unwrap().cpu_contention.is_none()); // baseline
+        for _ in 0..30 {
+            std::thread::sleep(ms);
+            let Some(metrics) = m.sample_metrics() else {
+                continue;
+            };
+            let children = m.get_child_pids();
+            if m.cpu_sampler.tree_ticks(&children) == 0 {
+                continue; // child not busy yet
+            }
+            assert!(metrics.cpu_contention.is_some());
+            return;
+        }
+        panic!("busy child never showed up in the tree's CPU ticks");
     }
 }
 
