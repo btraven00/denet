@@ -66,7 +66,7 @@ pub fn summarize(samples: impl IntoIterator<Item = CpuContention>) -> Option<Con
         foreign_cpu_secs: foreign,
         capacity_cpu_secs: capacity,
         pinned,
-        foreign_cpu_fraction: (pinned && capacity > 0.0).then(|| foreign / capacity),
+        foreign_cpu_fraction: (pinned && capacity > 0.0).then_some(foreign / capacity),
     })
 }
 
