@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.0](https://github.com/btraven00/denet/compare/v0.11.3...v0.12.0) (2026-12-26)
+
+
+### Features
+
+* **cli:** add denet report, which runs the Python report ([#106](https://github.com/btraven00/denet/issues/106)) ([186e3f5](https://github.com/btraven00/denet/commit/186e3f57422ad2f301bfc23f8d3ce7419bfd9324))
+* **cli:** export off-CPU stacks for flamegraph tools (denet stacks) ([#101](https://github.com/btraven00/denet/issues/101)) ([2ff76a1](https://github.com/btraven00/denet/commit/2ff76a1f394014238cc34fb19b95574d1ddc31e0))
+* report foreign CPU time on the job's CPU set and energy per socket ([#111](https://github.com/btraven00/denet/issues/111)) ([8ed41b3](https://github.com/btraven00/denet/commit/8ed41b3535900ef14f475aa9119ea0a2e0074da4))
+
+
+### Bug Fixes
+
+* **cli:** fail early when --enable-ebpf is given to a build without eBPF ([141d304](https://github.com/btraven00/denet/commit/141d30421a5284164eed3d4407fa58c4d8dbf070))
+
 ## [0.11.3](https://github.com/btraven00/denet/compare/v0.11.2...v0.11.3) (2026-11-19)
 
 
