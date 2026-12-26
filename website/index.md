@@ -36,4 +36,6 @@ development) is in the
 ## Citing
 
 If you use denet in your work, please cite
-[arXiv:2510.13818](https://doi.org/10.48550/arXiv.2510.13818).
+Carrillo B, Mallona I. *denet, a lightweight command-line tool for process
+monitoring in bioinformatics benchmarking and beyond*. Bioinformatics Advances
+(2026). [doi:10.1093/bioadv/vbag360](https://doi.org/10.1093/bioadv/vbag360).

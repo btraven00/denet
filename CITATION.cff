@@ -19,18 +19,25 @@ license: GPL-3.0-or-later
 preferred-citation:
   type: article
   title: >-
-    denet, A lightweight command-line tool for process monitoring in
-    benchmarking and beyond
+    denet, a lightweight command-line tool for process monitoring in
+    bioinformatics benchmarking and beyond
   authors:
     - family-names: Carrillo
       given-names: Ben
     - family-names: Mallona
       given-names: Izaskun
-  year: 2025
-  journal: arXiv
-  doi: 10.48550/arXiv.2510.13818
-  url: https://arxiv.org/abs/2510.13818
+  year: 2026
+  month: 12
+  journal: Bioinformatics Advances
+  publisher:
+    name: Oxford University Press
+  issn: 2635-0041
+  doi: 10.1093/bioadv/vbag360
+  url: https://doi.org/10.1093/bioadv/vbag360
 identifiers:
+  - type: doi
+    value: 10.1093/bioadv/vbag360
+    description: Article in Bioinformatics Advances
   - type: doi
     value: 10.48550/arXiv.2510.13818
     description: arXiv preprint
