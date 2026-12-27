@@ -2,6 +2,18 @@
 //! over loopback; the tree's tcp_* fields must report it, and sys_net_* (which
 //! skips loopback) must not.
 
+/// Bytes received by the host on every interface but loopback.
+#[cfg(target_os = "linux")]
+fn host_rx_bytes() -> u64 {
+    std::fs::read_to_string("/proc/net/dev")
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(name, _)| name.trim() != "lo")
+        .map(|(_, v)| v.split_whitespace().next().unwrap().parse::<u64>().unwrap())
+        .sum()
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn tcp_bytes_of_the_tree_match_a_known_transfer() {
@@ -32,6 +44,7 @@ fn tcp_bytes_of_the_tree_match_a_known_transfer() {
         "-c".to_string(),
         format!("python3 -c \"{server}\" & sleep 0.3; python3 -c \"{client}\"; wait"),
     ];
+    let host_before = host_rx_bytes();
     let mut mon = ProcessMonitor::new_with_options(
         cmd,
         Duration::from_millis(100),
@@ -53,7 +66,12 @@ fn tcp_bytes_of_the_tree_match_a_known_transfer() {
     let near = |v: u64| (v as f64 - BYTES as f64).abs() / (BYTES as f64) < 0.02;
     assert!(near(rx), "received {rx}");
     assert!(near(tx), "sent {tx}");
-    // Loopback is excluded from sys_net; other host traffic over ~3 s is far
-    // below the transfer.
-    assert!(agg.sys_net_rx_bytes < BYTES as u64 / 2);
+    // Loopback is excluded from sys_net: it can't exceed what the host received
+    // on its other interfaces meanwhile, by anything near the transfer.
+    let host = host_rx_bytes().saturating_sub(host_before);
+    assert!(
+        agg.sys_net_rx_bytes < host + BYTES as u64 / 2,
+        "sys_net rx {}, host rx {host}",
+        agg.sys_net_rx_bytes
+    );
 }
