@@ -1298,8 +1298,17 @@ impl ProcessMonitor {
 
     // Get all child processes recursively
     pub fn get_child_pids(&mut self) -> Vec<usize> {
+        // Runs every sample over every process on the host: finding children only
+        // needs the parent PIDs, which are always read. The tree path refreshes
+        // each child in full afterwards. Elsewhere than Linux, keep the full
+        // refresh, as sysinfo's CPU usage depends on when it was last read.
+        let kind = if cfg!(target_os = "linux") {
+            ProcessRefreshKind::nothing().without_tasks()
+        } else {
+            process_refresh_kind()
+        };
         self.sys
-            .refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         let mut children = Vec::new();
         self.find_children_recursive(self.pid, &mut children);
         children
